@@ -131,6 +131,20 @@ function estimateTrip({ days, nights, miles, date }) {
   return { lines, total, fuelTotal: fuel * days.length };
 }
 
+/* One-way road miles from downtown Nashville, rounded to the slider's 5-mile step.
+   Tapping a city sets the distance; the estimate is still confirmed in the quote. */
+const CITY_MILES = [
+  ['Huntsville', 110],
+  ['Chattanooga', 135],
+  ['Louisville', 175],
+  ['Knoxville', 180],
+  ['Birmingham', 190],
+  ['Memphis', 210],
+  ['Atlanta', 250],
+  ['Cincinnati', 270],
+  ['St. Louis', 310],
+];
+
 const EXAMPLE_TRIPS = [
   {
     title: 'Huntsville day trip',
@@ -830,13 +844,25 @@ function Rates({ trip, setTrip, onRequest }) {
                     <div className="mt-5">
                       <div className="flex items-center justify-between">
                         <label htmlFor="miles" className="field-label !mb-0">How far from Nashville? (one way)</label>
-                        <span className="text-sm text-white font-light">{trip.miles} mi</span>
+                        <span className="text-sm text-white font-light">
+                          {trip.miles} mi{(() => { const c = CITY_MILES.find(([, m]) => m === trip.miles); return c ? <span className="text-champagne/70"> · {c[0]}</span> : null; })()}
+                        </span>
                       </div>
                       <input id="miles" type="range" min={RATES.outOfTownMinMiles} max={400} step={5} value={trip.miles} onChange={(e) => setTrip({ ...trip, miles: Number(e.target.value) })} className="mt-3" />
                       <div className="mt-2 flex justify-between text-[11px] text-champagne/60 tracking-wide">
                         <span>{RATES.outOfTownMinMiles} mi</span>
-                        <span>Huntsville ≈ 110 mi</span>
                         <span>400 mi</span>
+                      </div>
+                      <div className="mt-4 flex flex-wrap gap-2" aria-label="Popular destinations">
+                        {CITY_MILES.map(([city, m]) => {
+                          const on = trip.miles === m;
+                          return (
+                            <button key={city} type="button" aria-pressed={on} onClick={() => setTrip({ ...trip, miles: m })}
+                              className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${on ? 'border-gold text-gold bg-gold/10' : 'border-white/15 text-champagne/80 hover:border-gold hover:text-gold'}`}>
+                              {city} <span className="text-champagne/60">{m}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

@@ -74,5 +74,10 @@ writeFileSync(
 // 4. Static files
 cpSync(r('assets'), path.join(dist, 'assets'), { recursive: true });
 cpSync(r('static'), dist, { recursive: true });
+// Stamp the build id into copied static pages so they pick up the fresh styles.css
+for (const page of ['privacy.html']) {
+  const file = path.join(dist, page);
+  writeFileSync(file, readFileSync(file, 'utf8').replaceAll('__BUILD_ID__', buildId));
+}
 
 console.log(`Built dist/ (${buildId}): ${Math.round(appHtml.length / 1024)} KB of pre-rendered HTML`);

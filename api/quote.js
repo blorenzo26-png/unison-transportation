@@ -62,6 +62,9 @@ export async function POST(request) {
       summary: clean(body.estimate.summary, 300),
       total: Number(body.estimate.total) || 0,
       lines: lines.map((l) => ({ label: clean(l && l.label, 120), amount: Number(l && l.amount) || 0 })),
+      // Internal only: fuel is folded into the out-of-town vehicle lines the guest sees.
+      fuel: Math.max(0, Number(body.estimate.fuel) || 0),
+      miles: Math.max(0, Number(body.estimate.miles) || 0),
     };
   }
 
@@ -88,7 +91,8 @@ export async function POST(request) {
     'The plan:',
     f.message || '(none)',
     ...(estimate
-      ? ['', `Website estimate: ${money(estimate.total)} (${estimate.summary})`, ...estimate.lines.map((l) => `  ${l.label}: ${money(l.amount)}`)]
+      ? ['', `Website estimate: ${money(estimate.total)} (${estimate.summary})`, ...estimate.lines.map((l) => `  ${l.label}: ${money(l.amount)}`),
+         ...(estimate.fuel ? [`  (Internal, not shown to the guest: ${money(estimate.fuel)} fuel for ~${estimate.miles} mi one way is included in the vehicle price.)`] : [])]
       : []),
   ].join('\n');
 
@@ -106,7 +110,8 @@ export async function POST(request) {
     <p style="margin:0 0 8px;color:#666">${esc(estimate.summary)}</p>
     <table style="border-collapse:collapse;width:100%">
       ${estimate.lines.map((l) => `<tr><td style="padding:4px 12px 4px 0">${esc(l.label)}</td><td style="padding:4px 0;text-align:right">${esc(money(l.amount))}</td></tr>`).join('')}
-    </table>` : ''}
+    </table>
+    ${estimate.fuel ? `<p style="margin:8px 0 0;color:#a15c00;font-size:13px">Internal, not shown to the guest: ${esc(money(estimate.fuel))} fuel for ~${esc(String(estimate.miles))} mi one way is included in the vehicle price above. Remove this note if you forward or quote this email.</p>` : ''}` : ''}
   </div>`;
 
   // Signature over the exact field values in a fixed order. The watcher on the

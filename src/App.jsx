@@ -12,6 +12,7 @@ const BUSINESS = {
   cityLine: 'Nashville, TN 37203',
   phoneDisplay: '629.259.5327',
   phoneHref: 'tel:+16292595327',
+  smsHref: 'sms:+16292595327',  // same line as the phone; texts reach DJ (confirm it is SMS-capable)
   email: 'Info@unisontransportation.com',
   mapsHref: 'https://www.google.com/maps/search/?api=1&query=1720+West+End+Avenue+Suite+320+Nashville+TN+37203',
   capacity: 9,           // seats up to 9 guests in the back (DJ); say 8 comfortably
@@ -34,7 +35,9 @@ const RATES = {
   shortDayMaxHours: 5,
   driverHourly: 50,      // chauffeur, per hour
   hotelPerNight: 325,    // chauffeur hotel + meals per night, from GSA per diem (Nashville FY27: $230 lodging + $86 M&IE); actual hotel rate confirmed in the quote
-  fuelPer110Miles: 100,  // est. fuel per travel day, per ~110 miles one-way (Nashville to Huntsville)
+  fuelPer110Miles: 100,  // fuel per out-of-town service day, per ~110 miles one-way (Nashville to Huntsville).
+                         // Not shown to guests as its own line: folded into the out-of-town vehicle price (Brian, 2026-12-10).
+  outOfTownMinMiles: 30, // smallest distance on the out-of-town slider
   minHours: 4,           // booking minimum; the short-day van block still covers up to 5 hours
   maxHours: 12,
   maxDays: 5,
@@ -46,6 +49,10 @@ const RATES = {
 
 
 const money = (n) => '$' + Math.round(n).toLocaleString('en-US');
+// Local calendar date (not UTC), so evening visitors in Nashville can still pick today.
+const localYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// Vercel Web Analytics custom event (no-op if analytics is not loaded).
+const track = (name, data) => { try { if (typeof window !== 'undefined' && window.va) window.va('event', data ? { name, data } : { name }); } catch (e) { /* ignore */ } };
 
 /* Booking terms DJ confirmed on 2026-11-17 (same wording Carson uses in quotes). */
 const TERMS = [
@@ -55,7 +62,7 @@ const TERMS = [
   { k: 'Date changes', v: 'Free with 7 or more days’ notice, subject to availability.' },
   { k: 'Gratuity', v: `${RATES.gratuityPct}% for your chauffeur, shown as its own line. Rather tip in person? Tell us before the trip and we’ll remove it.` },
   { k: 'Transfers', v: `Airport and point-to-point transfers within Nashville are a flat ${money(RATES.transferFlat)} all-in, gratuity included. Over about 90 minutes door to door is booked hourly.` },
-  { k: 'Peak dates', v: `Saturdays, major holidays (New Year’s Eve and Day, Memorial Day, July 4th, Labor Day, Thanksgiving, Christmas Eve and Day) and big events like CMA Fest add ${RATES.peakPct}% to the vehicle and chauffeur. Transfers, fuel and hotel are not affected.` },
+  { k: 'Peak dates', v: `Saturdays, major holidays (New Year’s Eve and Day, Memorial Day, July 4th, Labor Day, Thanksgiving, Christmas Eve and Day) and big events like CMA Fest add ${RATES.peakPct}% to the day rate and chauffeur. Flat-rate transfers and your chauffeur’s hotel are not affected.` },
   { k: 'Waiting', v: '15 minutes free (60 at the airport from landing), then $50 per 15 minutes.' },
   { k: 'Extras', v: 'Extra stops are free. Parking and tolls at cost, and $250 if the cabin needs special cleaning.' },
   { k: 'Payment', v: 'By the QuickBooks invoice we send (card and the other methods it offers), or Zelle, Cash App, Venmo or Apple Pay.' },
@@ -98,24 +105,30 @@ function peakReason(startDate, dayIndex) {
   return holidayName(str) || (d.getUTCDay() === 6 ? 'Saturday' : null);
 }
 
+// Fuel is part of the out-of-town vehicle price, never its own line.
+// Around Nashville (miles = 0) there is no fuel add.
+const fuelPerDay = (miles) => Math.round(((miles || 0) / 110) * RATES.fuelPer110Miles);
+
 function estimateTrip({ days, nights, miles, date }) {
   const lines = [];
+  const fuel = fuelPerDay(miles);
   days.forEach((asked, i) => {
     const hours = Math.max(asked, RATES.minHours);
     const van = vanTier(hours);
-    lines.push({ label: `Day ${i + 1} · Maybach Sprinter (${van.label})`, amount: van.amount });
+    lines.push(fuel > 0
+      ? { label: `Day ${i + 1} · Maybach-style Sprinter, out of town (${van.label}, ~${miles} mi each way)`, amount: van.amount + fuel }
+      : { label: `Day ${i + 1} · Maybach-style Sprinter (${van.label})`, amount: van.amount });
     lines.push({ label: `Day ${i + 1} · Chauffeur (${hours} hrs × ${money(RATES.driverHourly)})`, amount: hours * RATES.driverHourly });
     const peak = peakReason(date, i);
-    if (peak) lines.push({ label: `Day ${i + 1} · Peak rate, ${peak} (+${RATES.peakPct}%)`, amount: Math.round((van.amount + hours * RATES.driverHourly) * RATES.peakPct / 100) });
+    if (peak) lines.push({ label: `Day ${i + 1} · Peak rate, ${peak} (+${RATES.peakPct}% of day rate and chauffeur)`, amount: Math.round((van.amount + hours * RATES.driverHourly) * RATES.peakPct / 100) });
   });
   if (nights > 0) lines.push({ label: `Chauffeur hotel & meals (${nights} night${nights > 1 ? 's' : ''}, from ${money(RATES.hotelPerNight)})`, amount: nights * RATES.hotelPerNight });
-  const fuelPerDay = Math.round((miles / 110) * RATES.fuelPer110Miles);
-  if (fuelPerDay > 0) lines.push({ label: `Estimated fuel (${days.length} day${days.length > 1 ? 's' : ''})`, amount: fuelPerDay * days.length });
   const subtotal = lines.reduce((s, l) => s + l.amount, 0);
   // Same rule as Carson's quotes: 20% of the whole trip, its own line.
   lines.push({ label: `Chauffeur gratuity (${RATES.gratuityPct}%, removable)`, amount: Math.round(subtotal * RATES.gratuityPct / 100) });
   const total = lines.reduce((s, l) => s + l.amount, 0);
-  return { lines, total };
+  // fuelTotal is internal only (lead email to DJ), never rendered for guests.
+  return { lines, total, fuelTotal: fuel * days.length };
 }
 
 const EXAMPLE_TRIPS = [
@@ -134,10 +147,13 @@ const EXAMPLE_TRIPS = [
 ];
 
 /* ---------- Text-animation gate (hero) ----------
-   Hero copy starts cascading 3 s after the video begins playing,
-   with a 5 s fallback so it never stays hidden. */
+   Hero copy starts cascading just after the video begins playing,
+   with a 0.9 s fallback so it is never hidden for long (Fable review, 2026-12-10).
+   Visitors who prefer reduced motion get the text at once and a still poster. */
 const TEXT_GATE_EVENT = 'hero:text-gate';
-const TEXT_GATE_OFFSET_MS = 3000;
+const TEXT_GATE_OFFSET_MS = 300;
+const TEXT_GATE_FALLBACK_MS = 900;
+const prefersReducedMotion = () => typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const getTextGateAt = () => window.__heroTextGateAt || 0;
 const useTextGateReady = (extraDelay = 0) => {
   const [ready, setReady] = useState(false);
@@ -162,7 +178,8 @@ const useTextGateReady = (extraDelay = 0) => {
   return ready;
 };
 
-function HeroVideo({ src, poster }) {
+function HeroVideo({ poster }) {
+  const ref = useRef(null);
   const fireGate = () => {
     if (window.__heroTextGateAt) return;
     window.__heroTextGateAt = performance.now();
@@ -174,21 +191,30 @@ function HeroVideo({ src, poster }) {
     setTimeout(fireGate, TEXT_GATE_OFFSET_MS);
   };
   useEffect(() => {
-    const fallback = setTimeout(fireGate, 5000);
+    if (prefersReducedMotion()) {
+      if (ref.current) ref.current.pause();
+      fireGate();
+      return undefined;
+    }
+    const fallback = setTimeout(fireGate, TEXT_GATE_FALLBACK_MS);
     return () => clearTimeout(fallback);
   }, []);
   return (
     <video
+      ref={ref}
       className="absolute inset-0 w-full h-full object-cover"
-      src={src}
       poster={poster}
       autoPlay
       muted
       playsInline
-      preload="auto"
+      preload="metadata"
       onPlaying={handlePlaying}
       aria-hidden="true"
-    />
+    >
+      {/* Phones and laptops get the 720p cut (1.1 MB); large screens the 1080p original. */}
+      <source src="/assets/hero-loop.mp4" type="video/mp4" media="(min-width: 1280px)" />
+      <source src="/assets/hero-loop-720.mp4" type="video/mp4" />
+    </video>
   );
 }
 
@@ -294,6 +320,7 @@ const icons = {
   glass:   <><path d="M7 3h10l-1 8a4 4 0 0 1-8 0L7 3Z" /><path d="M12 15v6M9 21h6" /></>,
   snow:    <><path d="M12 2v20M4.9 6l14.2 12M19.1 6 4.9 18" /><path d="m9 4 3 2 3-2M9 20l3-2 3 2" /></>,
   phone:   <><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2Z" /></>,
+  chat:    <><path d="M4 5h16v11H9l-5 4V5Z" /></>,
   mail:    <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
   pin:     <><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z" /><circle cx="12" cy="10" r="2.5" /></>,
   menu:    <><path d="M4 7h16M4 12h16M4 17h16" /></>,
@@ -315,6 +342,12 @@ const NAV_LINKS = [
 function Navbar() {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 40);
     onScroll();
@@ -372,7 +405,7 @@ function Navbar() {
 function Hero() {
   return (
     <section id="top" className="relative w-full h-screen min-h-[720px] overflow-hidden text-white">
-      <HeroVideo src="assets/hero-loop.mp4" poster="assets/hero-poster.jpg" />
+      <HeroVideo poster="/assets/hero-poster.webp" />
       <div className="hero-vignette" aria-hidden="true" />
 
       <div className="relative z-10 flex flex-col h-full">
@@ -384,14 +417,14 @@ function Hero() {
                 className="text-4xl md:text-5xl lg:text-6xl xl:text-7xl font-normal mb-4 text-white"
                 style={{ letterSpacing: '-0.04em', lineHeight: 1.02 }}
               />
-              <FadeIn delay={800} duration={1000}>
-                <p className="text-base md:text-lg text-champagne/80 mb-6 max-w-xl font-light">
-                  A chauffeured Mercedes-Maybach Sprinter for up to {BUSINESS.capacity} guests ({BUSINESS.comfortable} ride comfortably),
+              <FadeIn delay={400} duration={800}>
+                <p className="hero-copy text-base md:text-lg text-champagne/90 mb-6 max-w-xl font-light">
+                  A chauffeured Maybach-style Mercedes Sprinter for up to {BUSINESS.capacity} guests ({BUSINESS.comfortable} ride comfortably),
                   with a discreet chauffeur who knows this city. For arrivals that
                   deserve more than a ride.
                 </p>
               </FadeIn>
-              <FadeIn delay={1200} duration={1000}>
+              <FadeIn delay={600} duration={800}>
                 <div className="flex flex-wrap gap-4">
                   <a href="#reserve" className="cta-primary px-8 py-3 rounded-lg font-medium text-sm tracking-wide">Request a quote</a>
                   <a href="#rates" className="cta-secondary liquid-glass border border-white/15 px-8 py-3 rounded-lg font-medium text-sm tracking-wide">Estimate your trip</a>
@@ -400,11 +433,11 @@ function Hero() {
             </div>
 
             <div className="flex items-end justify-start lg:justify-end mt-10 lg:mt-0">
-              <FadeIn delay={1400} duration={1000}>
-                <div className="liquid-glass px-6 py-3 rounded-xl">
-                  <div className="flex items-center gap-4">
+              <FadeIn delay={700} duration={800}>
+                <div className="liquid-glass px-4 sm:px-6 py-3 rounded-xl max-w-full">
+                  <div className="flex items-center gap-3 sm:gap-4">
                     <span className="w-1.5 h-1.5 rounded-full bg-gold shadow-[0_0_10px_2px_rgba(212,175,55,0.6)]"></span>
-                    <span className="text-lg md:text-xl lg:text-2xl font-light text-white tracking-wide">
+                    <span className="text-base sm:text-lg md:text-xl lg:text-2xl font-light text-white tracking-wide">
                       Chauffeur<span className="text-champagne/50 mx-2">·</span>Concierge<span className="text-champagne/50 mx-2">·</span>Maybach
                     </span>
                   </div>
@@ -413,10 +446,10 @@ function Hero() {
             </div>
           </div>
 
-          <FadeIn delay={1600} duration={1000}>
+          <FadeIn delay={800} duration={800}>
             <div className="mt-10 pt-6 border-t border-white/10 flex flex-wrap items-center justify-between gap-4 text-[11px] tracking-[0.28em] uppercase text-champagne/50 font-light">
               <span>West End · Nashville, Tennessee</span>
-              <span className="hidden md:inline-block">Mercedes-Maybach Sprinter · Up to {BUSINESS.capacity} guests</span>
+              <span className="hidden md:inline-block">Maybach-style Sprinter · Up to {BUSINESS.capacity} guests</span>
               <a href={BUSINESS.phoneHref} className="nav-link">Concierge · {BUSINESS.phoneDisplay}</a>
             </div>
           </FadeIn>
@@ -441,24 +474,44 @@ const VAN_FEATURES = [
 /* Gallery: `grid` sets the tile size in the desktop bento layout (12 columns).
    Photos without `grid` appear only in the full-screen viewer. */
 const VAN_PHOTOS = [
-  { src: 'assets/van/cabin.jpg', w: 964, h: 1510, alt: 'The cabin: quilted leather captain’s chairs, wood-plank floor and a rear entertainment screen', caption: 'The cabin', grid: 'col-span-2 row-span-3 lg:col-span-4 lg:row-span-3' },
-  { src: 'assets/van/star-ceiling.jpg', w: 1169, h: 792, alt: 'Starlight suede ceiling with recessed lights above the entertainment screen', caption: 'Starlight ceiling', grid: 'col-span-2 row-span-2 lg:col-span-8 lg:row-span-2', pos: 'center 72%' },
-  { src: 'assets/van/refreshment-console.jpg', w: 1169, h: 782, alt: 'Granite refreshment console with ice well and cup holders beside the lounge bench', caption: 'Refreshment console', grid: 'col-span-1 row-span-1 lg:col-span-4 lg:row-span-1' },
-  { src: 'assets/van/seat-controls.jpg', w: 1169, h: 782, alt: 'Power seat controls on a captain’s chair', caption: 'Power-adjustable seating', grid: 'col-span-1 row-span-1 lg:col-span-4 lg:row-span-1' },
-  { src: 'assets/van/captain-chair.jpg', w: 1169, h: 1758, alt: 'Diamond-quilted leather captain’s chair with armrests', caption: 'Captain’s chair', grid: 'col-span-1 row-span-2 lg:col-span-3 lg:row-span-2' },
-  { src: 'assets/van/rear-lounge.jpg', w: 1169, h: 792, alt: 'Rear lounge bench in quilted leather beneath a wide screen and speakers', caption: 'Rear lounge', grid: 'col-span-2 row-span-2 lg:col-span-6 lg:row-span-2 order-last lg:order-none' },
-  { src: 'assets/van/cabin-controls.jpg', w: 1169, h: 1754, alt: 'Cabin control panel for ceiling, wall and starlight lighting, partition and climate', caption: 'Lighting, partition and climate controls', grid: 'col-span-1 row-span-2 lg:col-span-3 lg:row-span-2' },
-  { src: 'assets/van/captain-chair-side.jpg', w: 1169, h: 1764, alt: 'Captain’s chair by the window with wood accents', caption: 'Window seating with wood accents' },
-  { src: 'assets/van/entertainment-remote.jpg', w: 1170, h: 788, alt: 'Streaming remote resting on a leather armrest', caption: 'Streaming entertainment' },
-  { src: 'assets/van/maybach-emblem.jpg', w: 1169, h: 1754, alt: 'Maybach emblem on a leather interior panel', caption: 'Maybach detailing' },
+  { src: '/assets/van/cabin.jpg', w: 964, h: 1510, alt: 'The cabin: quilted leather captain’s chairs, wood-plank floor and a rear entertainment screen', caption: 'The cabin', grid: 'col-span-2 row-span-3 lg:col-span-4 lg:row-span-3' },
+  { src: '/assets/van/star-ceiling.jpg', w: 1169, h: 792, alt: 'Starlight suede ceiling with recessed lights above the entertainment screen', caption: 'Starlight ceiling', grid: 'col-span-2 row-span-2 lg:col-span-8 lg:row-span-2', pos: 'center 72%' },
+  { src: '/assets/van/refreshment-console.jpg', w: 1169, h: 782, alt: 'Granite refreshment console with ice well and cup holders beside the lounge bench', caption: 'Refreshment console', grid: 'col-span-1 row-span-1 lg:col-span-4 lg:row-span-1' },
+  { src: '/assets/van/seat-controls.jpg', w: 1169, h: 782, alt: 'Power seat controls on a captain’s chair', caption: 'Power-adjustable seating', grid: 'col-span-1 row-span-1 lg:col-span-4 lg:row-span-1' },
+  { src: '/assets/van/captain-chair.jpg', w: 1169, h: 1758, alt: 'Diamond-quilted leather captain’s chair with armrests', caption: 'Captain’s chair', grid: 'col-span-1 row-span-2 lg:col-span-3 lg:row-span-2' },
+  { src: '/assets/van/rear-lounge.jpg', w: 1169, h: 792, alt: 'Rear lounge bench in quilted leather beneath a wide screen and speakers', caption: 'Rear lounge', grid: 'col-span-2 row-span-2 lg:col-span-6 lg:row-span-2 order-last lg:order-none' },
+  { src: '/assets/van/cabin-controls.jpg', w: 1169, h: 1754, alt: 'Cabin control panel for ceiling, wall and starlight lighting, partition and climate', caption: 'Lighting, partition and climate controls', grid: 'col-span-1 row-span-2 lg:col-span-3 lg:row-span-2' },
+  { src: '/assets/van/captain-chair-side.jpg', w: 1169, h: 1764, alt: 'Captain’s chair by the window with wood accents', caption: 'Window seating with wood accents' },
+  { src: '/assets/van/entertainment-remote.jpg', w: 1170, h: 788, alt: 'Streaming remote resting on a leather armrest', caption: 'Streaming entertainment' },
+  { src: '/assets/van/maybach-emblem.jpg', w: 1169, h: 1754, alt: 'Maybach emblem on a leather interior panel', caption: 'Maybach detailing' },
 ];
+
+// WebP renditions sit beside each jpg (name-640.webp, name-1200.webp).
+const webp = (src, w) => src.replace(/\.jpg$/, `-${w}.webp`);
+// Rendered width from the tile's grid classes: lg:col-span-N of 12 on desktop, 2 of 2 or 1 of 2 on phones.
+const tileSizes = (grid = '') => {
+  const lg = Number((grid.match(/lg:col-span-(\d+)/) || [])[1] || 4);
+  const sm = /(^|\s)col-span-2/.test(grid) ? 100 : 50;
+  return `(min-width: 1024px) ${Math.round((lg / 12) * 100)}vw, ${sm}vw`;
+};
 
 function Lightbox({ index, onClose, onStep }) {
   const closeRef = useRef(null);
+  const dialogRef = useRef(null);
   const photo = VAN_PHOTOS[index];
   useEffect(() => {
+    const opener = document.activeElement;
+    return () => { if (opener && opener.focus) opener.focus(); };
+  }, []);
+  useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Tab' && dialogRef.current) {
+        // Keep keyboard focus inside the viewer.
+        const f = dialogRef.current.querySelectorAll('button');
+        const first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      } else if (e.key === 'Escape') onClose();
       else if (e.key === 'ArrowRight') onStep(1);
       else if (e.key === 'ArrowLeft') onStep(-1);
     };
@@ -470,6 +523,7 @@ function Lightbox({ index, onClose, onStep }) {
   }, [onClose, onStep]);
   return (
     <div
+      ref={dialogRef}
       className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-sm flex flex-col"
       role="dialog"
       aria-modal="true"
@@ -483,7 +537,7 @@ function Lightbox({ index, onClose, onStep }) {
         </button>
       </div>
       <div className="relative flex-1 min-h-0 flex items-center justify-center px-4 md:px-20" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-        <img src={photo.src} alt={photo.alt} width={photo.w} height={photo.h} className="max-h-full max-w-full object-contain rounded-lg shadow-2xl" />
+        <img src={webp(photo.src, 1200)} alt={photo.alt} width={photo.w} height={photo.h} className="max-h-full max-w-full object-contain rounded-lg shadow-2xl" />
         <button type="button" onClick={() => onStep(-1)} className="absolute left-2 md:left-6 top-1/2 -translate-y-1/2 stepper-btn !w-11 !h-11 bg-black/40" aria-label="Previous photo">
           <Icon d={<path d="m15 6-6 6 6 6" />} className="w-5 h-5" />
         </button>
@@ -514,6 +568,8 @@ function VanGallery() {
             >
               <img
                 src={p.src}
+                srcSet={`${webp(p.src, 640)} 640w, ${webp(p.src, 1200)} ${p.w}w`}
+                sizes={tileSizes(p.grid)}
                 alt={p.alt}
                 width={p.w}
                 height={p.h}
@@ -555,15 +611,16 @@ function TheVan() {
               <dl className="grid grid-cols-3 gap-4 text-center">
                 <div>
                   <dt className="text-[10px] tracking-[0.25em] uppercase text-champagne/50">Guests</dt>
-                  <dd className="mt-2 text-3xl md:text-4xl font-light text-white">{BUSINESS.comfortable}–{BUSINESS.capacity}</dd>
+                  <dd className="mt-2 text-2xl sm:text-3xl md:text-4xl font-light text-white whitespace-nowrap">{BUSINESS.comfortable}–{BUSINESS.capacity}</dd>
                 </div>
                 <div className="border-x hairline">
                   <dt className="text-[10px] tracking-[0.25em] uppercase text-champagne/50">Private</dt>
-                  <dd className="mt-2 text-3xl md:text-4xl font-light text-white">1 group</dd>
+                  <dd className="mt-2 text-2xl sm:text-3xl md:text-4xl font-light text-white whitespace-nowrap">1 group</dd>
                 </div>
                 <div>
                   <dt className="text-[10px] tracking-[0.25em] uppercase text-champagne/50">From</dt>
-                  <dd className="mt-2 text-3xl md:text-4xl font-light text-white">{money(RATES.vanShortDay + RATES.minHours * RATES.driverHourly)}</dd>
+                  <dd className="mt-2 text-2xl sm:text-3xl md:text-4xl font-light text-white whitespace-nowrap">{money(RATES.vanShortDay + RATES.minHours * RATES.driverHourly)}</dd>
+                  <dd className="mt-1 text-[11px] text-champagne/65 font-light">{RATES.minHours} hrs, plus gratuity</dd>
                 </div>
               </dl>
             </div>
@@ -572,15 +629,15 @@ function TheVan() {
 
         <VanGallery />
 
-        <div className="mt-14 grid sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-5">
+        <div className="mt-14 grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-5">
           {VAN_FEATURES.map((f, i) => (
             <Reveal key={f.title} delay={(i % 4) * 80}>
-              <article className="card rounded-2xl p-6 md:p-7 h-full">
-                <div className="w-10 h-10 rounded-full border border-gold/40 text-gold flex items-center justify-center">
+              <article className="card rounded-2xl p-4 sm:p-6 md:p-7 h-full">
+                <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full border border-gold/40 text-gold flex items-center justify-center">
                   <Icon d={icons[f.icon]} />
                 </div>
-                <h3 className="mt-5 text-lg font-medium text-white">{f.title}</h3>
-                <p className="mt-2 text-sm text-champagne/65 font-light leading-relaxed">{f.body}</p>
+                <h3 className="mt-3 sm:mt-5 text-sm sm:text-lg font-medium text-white leading-snug">{f.title}</h3>
+                <p className="mt-2 text-xs sm:text-sm text-champagne/65 font-light leading-relaxed">{f.body}</p>
               </article>
             </Reveal>
           ))}
@@ -657,6 +714,9 @@ function Stepper({ label, value, min, max, onChange, suffix }) {
 
 function Rates({ trip, setTrip, onRequest }) {
   const est = useMemo(() => estimateTrip(trip), [trip]);
+  const [today, setToday] = useState(undefined);
+  useEffect(() => { setToday(localYmd()); }, []);
+  const [termsOpen, setTermsOpen] = useState(false);
   const setDays = (n) => {
     const days = [...trip.days];
     while (days.length < n) days.push(days[days.length - 1] || 5);
@@ -670,8 +730,8 @@ function Rates({ trip, setTrip, onRequest }) {
   };
 
   const rateCards = [
-    { k: 'Short service day', v: money(RATES.vanShortDay), s: `Maybach Sprinter, up to ${RATES.shortDayMaxHours} hours` },
-    { k: 'Full service day', v: money(RATES.vanFullDay), s: `Maybach Sprinter, up to ${RATES.maxHours} hours (6 hours: ${money(RATES.vanSixHour)})` },
+    { k: 'Short service day', v: money(RATES.vanShortDay), s: `Maybach-style Sprinter, up to ${RATES.shortDayMaxHours} hours` },
+    { k: 'Full service day', v: money(RATES.vanFullDay), s: `Maybach-style Sprinter, up to ${RATES.maxHours} hours (6 hours: ${money(RATES.vanSixHour)}). Out-of-town trips priced by distance.` },
     { k: 'Chauffeur', v: money(RATES.driverHourly), s: `per hour, ${RATES.minHours}-hour minimum` },
     { k: 'Chauffeur hotel & meals', v: 'from ' + money(RATES.hotelPerNight), s: 'overnight trips, per night, confirmed in your quote' },
   ];
@@ -682,7 +742,7 @@ function Rates({ trip, setTrip, onRequest }) {
         <SectionHeader
           eyebrow="Rates"
           title={<>Transparent pricing. <span className="font-serif italic text-champagne">No surprises.</span></>}
-          intro="Our rates are simple: the vehicle, the chauffeur’s time, and estimated fuel. Build an estimate below, then send it to us for a confirmed quote."
+          intro="Our rates are simple: the vehicle and your chauffeur’s time. Build an estimate below, then send it to us for a confirmed quote."
         />
 
         <div className="mt-14 grid grid-cols-2 lg:grid-cols-4 gap-4 md:gap-5">
@@ -720,12 +780,12 @@ function Rates({ trip, setTrip, onRequest }) {
               <div className="mt-8 space-y-6">
                 <div>
                   <div className="flex items-center justify-between">
-                    <label htmlFor="trip-date" className="field-label !mb-0">Trip date <span className="normal-case tracking-normal text-champagne/40">(optional)</span></label>
+                    <label htmlFor="trip-date" className="field-label !mb-0">Trip date <span className="normal-case tracking-normal text-champagne/65">(optional)</span></label>
                     {trip.days.some((_, i) => peakReason(trip.date, i)) && (
                       <span className="text-xs text-gold">Peak date · +{RATES.peakPct}%</span>
                     )}
                   </div>
-                  <input id="trip-date" type="date" value={trip.date || ''} onChange={(e) => setTrip({ ...trip, date: e.target.value })} className="field mt-3" />
+                  <input id="trip-date" type="date" min={today} value={trip.date || ''} onChange={(e) => setTrip({ ...trip, date: e.target.value })} className="field mt-3" />
                 </div>
 
                 <Stepper label="Service days" value={trip.days.length} min={1} max={RATES.maxDays} onChange={setDays} />
@@ -753,17 +813,33 @@ function Rates({ trip, setTrip, onRequest }) {
                 )}
 
                 <div>
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="miles" className="field-label !mb-0">Distance from Nashville (one way)</label>
-                    <span className="text-sm text-white font-light">{trip.miles} mi</span>
+                  <span className="field-label">Where to?</span>
+                  <div className="mt-3 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Trip type">
+                    {[['Around Nashville', 0], ['Out of town', trip.miles || 110]].map(([label, m]) => {
+                      const on = label === 'Around Nashville' ? !trip.miles : !!trip.miles;
+                      return (
+                        <button key={label} type="button" role="radio" aria-checked={on}
+                          onClick={() => setTrip({ ...trip, miles: m })}
+                          className={`px-2 py-2.5 rounded-lg text-[13px] sm:text-sm whitespace-nowrap border transition-colors ${on ? 'border-gold text-gold bg-gold/10' : 'border-white/15 text-champagne/80 hover:border-white/35'}`}>
+                          {label}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <input id="miles" type="range" min={0} max={400} step={5} value={trip.miles} onChange={(e) => setTrip({ ...trip, miles: Number(e.target.value) })} className="mt-3" />
-                  {/* Landmarks sit at their true position on the 0–400 mi track */}
-                  <div className="mt-2 relative h-4 text-[11px] text-champagne/40 tracking-wide">
-                    <span className="absolute left-0">Around town</span>
-                    <span className="absolute -translate-x-1/2" style={{ left: `${(110 / 400) * 100}%` }}>│ Huntsville</span>
-                    <span className="absolute right-0">400 mi</span>
-                  </div>
+                  {trip.miles > 0 && (
+                    <div className="mt-5">
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="miles" className="field-label !mb-0">How far from Nashville? (one way)</label>
+                        <span className="text-sm text-white font-light">{trip.miles} mi</span>
+                      </div>
+                      <input id="miles" type="range" min={RATES.outOfTownMinMiles} max={400} step={5} value={trip.miles} onChange={(e) => setTrip({ ...trip, miles: Number(e.target.value) })} className="mt-3" />
+                      <div className="mt-2 flex justify-between text-[11px] text-champagne/60 tracking-wide">
+                        <span>{RATES.outOfTownMinMiles} mi</span>
+                        <span>Huntsville ≈ 110 mi</span>
+                        <span>400 mi</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <p className="text-xs text-champagne/55 font-light leading-relaxed">
@@ -790,12 +866,12 @@ function Rates({ trip, setTrip, onRequest }) {
                 ))}
               </ul>
               <div className="flex-1" />
-              <p className="mt-6 text-xs text-champagne/45 font-light leading-relaxed">
-                An estimate, not a final quote. Fuel is estimated up front, parking and tolls are
-                at cost, and we confirm the final price with you before anything is booked.
-                A 50% deposit holds your date.
+              <p className="mt-6 text-xs text-champagne/65 font-light leading-relaxed">
+                An estimate, not a final quote. Out-of-town trips are priced by distance, parking
+                and tolls are at cost, and we confirm the final price with you before anything is
+                booked. A 50% deposit holds your date.
               </p>
-              <button type="button" onClick={onRequest} className="cta-primary mt-6 px-6 py-3 rounded-lg text-sm font-medium tracking-wide inline-flex items-center justify-center gap-2">
+              <button type="button" onClick={() => { track('Request this quote', { total: est.total }); onRequest(); }} className="cta-primary mt-6 px-6 py-3 rounded-lg text-sm font-medium tracking-wide inline-flex items-center justify-center gap-2">
                 Request this quote <Icon d={icons.arrow} className="w-4 h-4" />
               </button>
             </div>
@@ -827,8 +903,13 @@ function Rates({ trip, setTrip, onRequest }) {
         {/* Booking terms */}
         <Reveal>
           <div id="terms" className="mt-6 card rounded-2xl p-6 md:p-8">
-            <h3 className="text-xl font-medium text-white">Booking terms</h3>
-            <dl className="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5 text-sm">
+            <h3 className="text-xl font-medium text-white">
+              <button type="button" className="w-full flex items-center justify-between gap-4 text-left md:pointer-events-none" aria-expanded={termsOpen} aria-controls="terms-list" onClick={() => setTermsOpen(!termsOpen)}>
+                Booking terms
+                <span className="md:hidden text-sm text-gold font-light">{termsOpen ? 'Hide' : `Show all ${TERMS.length}`}</span>
+              </button>
+            </h3>
+            <dl id="terms-list" className={`${termsOpen ? 'grid' : 'hidden'} md:grid mt-6 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5 text-sm`}>
               {TERMS.map((t) => (
                 <div key={t.k}>
                   <dt className="text-[10px] tracking-[0.25em] uppercase text-gold">{t.k}</dt>
@@ -934,9 +1015,11 @@ function describeTrip(trip) {
   const est = estimateTrip(trip);
   const days = trip.days.map((h, i) => `Day ${i + 1}: ${h} hrs`).join(', ');
   return {
-    summary: `${trip.date ? `From ${trip.date}: ` : ''}${days}${trip.nights ? `, ${trip.nights} overnight` : ''}, ~${trip.miles} mi one way`,
+    summary: `${trip.date ? `From ${trip.date}: ` : ''}${days}${trip.nights ? `, ${trip.nights} overnight` : ''}, ${trip.miles ? `out of town, ~${trip.miles} mi one way` : 'around Nashville'}`,
     total: est.total,
     lines: est.lines,
+    miles: trip.miles || 0,
+    fuel: est.fuelTotal,
   };
 }
 
@@ -945,15 +1028,17 @@ function Reserve({ trip, setTrip, occasion, setOccasion, includeEstimate, setInc
   const [error, setError] = useState('');
   const tripInfo = describeTrip(trip);
   const [today, setToday] = useState(undefined);
-  useEffect(() => { setToday(new Date().toISOString().slice(0, 10)); }, []);
+  useEffect(() => { setToday(localYmd()); }, []);
 
   const onSubmit = async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     const data = Object.fromEntries(new FormData(form).entries());
     data.occasion = occasion;
+    if (data.hours) data.message = `Hours needed: ${data.hours}${data.message ? `\n\n${data.message}` : ''}`;
+    delete data.hours;
     if (includeEstimate) {
-      data.estimate = { summary: tripInfo.summary, total: tripInfo.total, lines: tripInfo.lines };
+      data.estimate = { summary: tripInfo.summary, total: tripInfo.total, lines: tripInfo.lines, miles: tripInfo.miles, fuel: tripInfo.fuel };
     }
     setStatus('sending');
     setError('');
@@ -966,6 +1051,7 @@ function Reserve({ trip, setTrip, occasion, setOccasion, includeEstimate, setInc
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || 'Something went wrong.');
       setStatus('sent');
+      track('Quote request', { estimate: includeEstimate ? 'yes' : 'no', occasion });
       form.reset();
     } catch (err) {
       setStatus('error');
@@ -988,6 +1074,12 @@ function Reserve({ trip, setTrip, occasion, setOccasion, includeEstimate, setInc
                 <a href={BUSINESS.phoneHref} className="flex items-center gap-4 nav-link text-white/90">
                   <span className="w-10 h-10 rounded-full border border-gold/40 text-gold flex items-center justify-center"><Icon d={icons.phone} className="w-4 h-4" /></span>
                   <span><span className="block text-[10px] tracking-[0.25em] uppercase text-champagne/50">Call</span>{BUSINESS.phoneDisplay}</span>
+                </a>
+              </li>
+              <li>
+                <a href={BUSINESS.smsHref} className="flex items-center gap-4 nav-link text-white/90">
+                  <span className="w-10 h-10 shrink-0 rounded-full border border-gold/40 text-gold flex items-center justify-center"><Icon d={icons.chat} className="w-4 h-4" /></span>
+                  <span><span className="block text-[10px] tracking-[0.25em] uppercase text-champagne/60">Text</span>{BUSINESS.phoneDisplay}</span>
                 </a>
               </li>
               <li>
@@ -1015,7 +1107,7 @@ function Reserve({ trip, setTrip, occasion, setOccasion, includeEstimate, setInc
               <div className="py-16 text-center" role="status">
                 <div className="mx-auto w-14 h-14 rounded-full border border-gold/50 text-gold flex items-center justify-center"><Icon d={icons.check} className="w-6 h-6" /></div>
                 <h3 className="mt-6 text-2xl font-normal text-white">Request received.</h3>
-                <p className="mt-3 text-champagne/70 font-light max-w-sm mx-auto">We’ll be in touch shortly with a confirmed quote. Need it sooner? Call <a className="text-gold" href={BUSINESS.phoneHref}>{BUSINESS.phoneDisplay}</a>.</p>
+                <p className="mt-3 text-champagne/75 font-light max-w-sm mx-auto">Check your email: we’ve sent a confirmation, and your quote follows shortly, usually the same day. Need it sooner? Call or text <a className="text-gold" href={BUSINESS.phoneHref}>{BUSINESS.phoneDisplay}</a>.</p>
                 <button type="button" onClick={() => setStatus('idle')} className="mt-8 text-sm text-champagne nav-link">Send another request</button>
               </div>
             ) : (
@@ -1058,6 +1150,15 @@ function Reserve({ trip, setTrip, occasion, setOccasion, includeEstimate, setInc
                   <label htmlFor="time" className="field-label">Pickup time</label>
                   <input id="time" name="time" type="time" className="field" />
                 </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="hours" className="field-label">How long do you need us? <span className="normal-case tracking-normal text-champagne/60">(optional)</span></label>
+                  <select id="hours" name="hours" className="field" defaultValue="">
+                    <option value="">Not sure yet</option>
+                    <option value="Airport or point-to-point transfer">Airport or point-to-point transfer</option>
+                    {Array.from({ length: RATES.maxHours - RATES.minHours + 1 }, (_, i) => i + RATES.minHours).map((h) => <option key={h} value={`${h} hours`}>{h} hours</option>)}
+                    <option value="More than one day">More than one day</option>
+                  </select>
+                </div>
                 <div>
                   <label htmlFor="pickup" className="field-label">Pickup</label>
                   <input id="pickup" name="pickup" maxLength={200} className="field" placeholder="Hotel, address or BNA" />
@@ -1087,7 +1188,7 @@ function Reserve({ trip, setTrip, occasion, setOccasion, includeEstimate, setInc
                 )}
 
                 <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 pt-2">
-                  <p className="text-xs text-champagne/45 font-light">We only use your details to reply to this request. <a href="/privacy" className="underline nav-link">Privacy policy</a></p>
+                  <p className="text-xs text-champagne/65 font-light">We only use your details to reply to this request. <a href="/privacy" className="underline nav-link">Privacy policy</a></p>
                   <button type="submit" disabled={status === 'sending'} className="cta-primary px-8 py-3 rounded-lg text-sm font-medium tracking-wide">
                     {status === 'sending' ? 'Sending…' : 'Request a quote'}
                   </button>
@@ -1114,7 +1215,7 @@ function Footer() {
             <span className="text-[10px] font-light text-champagne/70 tracking-[0.28em] border-l border-white/15 pl-3">TRANSPORTATION</span>
           </div>
           <p className="mt-4 text-sm text-champagne/55 font-light max-w-sm">
-            Chauffeured Mercedes-Maybach Sprinter service in Nashville, Tennessee. Private luxury, Nashville to anywhere.
+            Chauffeured Maybach-style Mercedes Sprinter service in Nashville, Tennessee. Private luxury, Nashville to anywhere.
           </p>
           <div className="mt-6 flex gap-3">
             {BUSINESS.socials.map((s) => (
@@ -1141,7 +1242,7 @@ function Footer() {
           </ul>
         </div>
       </div>
-      <div className="max-w-7xl mx-auto mt-14 pt-6 border-t hairline flex flex-wrap justify-between gap-4 text-[11px] tracking-[0.2em] uppercase text-champagne/35">
+      <div className="max-w-7xl mx-auto mt-14 pt-6 border-t hairline flex flex-wrap justify-between gap-4 text-[11px] tracking-[0.2em] uppercase text-champagne/65">
         <span>© {year} Unison Transportation, LLC</span>
         <span className="flex gap-6"><a href="/privacy" className="nav-link">Privacy</a><span>Nashville · Tennessee</span></span>
       </div>
@@ -1163,7 +1264,10 @@ function MobileBar() {
         <a href={BUSINESS.phoneHref} className="flex-1 inline-flex items-center justify-center gap-2 py-3 rounded-lg border border-white/15 text-sm text-white">
           <Icon d={icons.phone} className="w-4 h-4" /> Call
         </a>
-        <a href="#reserve" className="flex-1 cta-primary inline-flex items-center justify-center py-3 rounded-lg text-sm font-medium">Get a quote</a>
+        <a href={BUSINESS.smsHref} className="flex-1 inline-flex items-center justify-center gap-2 py-3 rounded-lg border border-white/15 text-sm text-white">
+          <Icon d={icons.chat} className="w-4 h-4" /> Text
+        </a>
+        <a href="#reserve" className="flex-[1.3] cta-primary inline-flex items-center justify-center py-3 rounded-lg text-sm font-medium">Get a quote</a>
       </div>
     </div>
   );
@@ -1171,11 +1275,23 @@ function MobileBar() {
 
 /* ---------- App ---------- */
 export default function App() {
-  const [trip, setTrip] = useState({ days: [5], nights: 0, miles: 15, date: '' });
+  const [trip, setTrip] = useState({ days: [5], nights: 0, miles: 0, date: '' });
   const [occasion, setOccasion] = useState(OCCASIONS[0]);
   const [includeEstimate, setIncludeEstimate] = useState(true);
 
   const goReserve = () => document.getElementById('reserve')?.scrollIntoView({ behavior: 'smooth' });
+
+  // Count call, text and email taps anywhere on the page.
+  useEffect(() => {
+    const onClick = (e) => {
+      const a = e.target.closest && e.target.closest('a[href^="tel:"], a[href^="sms:"], a[href^="mailto:"]');
+      if (!a) return;
+      const kind = a.getAttribute('href').split(':')[0];
+      track(kind === 'tel' ? 'Call tap' : kind === 'sms' ? 'Text tap' : 'Email tap');
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, []);
 
   return (
     <>

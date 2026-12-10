@@ -105,19 +105,33 @@ function peakReason(startDate, dayIndex) {
   return holidayName(str) || (d.getUTCDay() === 6 ? 'Saturday' : null);
 }
 
-// Fuel is part of the out-of-town vehicle price, never its own line.
+// Fuel is part of the out-of-town vehicle price, never its own line, and is charged
+// once per round trip (on Day 1), however many days the trip lasts (Brian, 2026-12-10).
 // Around Nashville (miles = 0) there is no fuel add.
-const fuelPerDay = (miles) => Math.round(((miles || 0) / 110) * RATES.fuelPer110Miles);
+const fuelForTrip = (miles) => Math.round(((miles || 0) / 110) * RATES.fuelPer110Miles);
+
+/* Out-of-town hours floor: a day must cover the driving. One-day trips drive there and
+   back the same day (2 × miles); on multi-day trips each day covers one leg. Driving is
+   figured at 55 mph plus 1 hour for loading and stops, capped at the 12-hour day. */
+const DRIVE_MPH = 55;
+const legMiles = (miles, nDays) => (nDays === 1 ? 2 : 1) * (miles || 0);
+const driveHours = (miles, nDays) => Math.ceil(legMiles(miles, nDays) / DRIVE_MPH);
+const minHoursFor = (miles, nDays) => (miles ? Math.min(RATES.maxHours, Math.max(RATES.minHours, driveHours(miles, nDays) + 1)) : RATES.minHours);
+// Raise any day below the floor; used for every estimator change.
+const withHoursFloor = (t) => {
+  const f = minHoursFor(t.miles, t.days.length);
+  return t.days.some((h) => h < f) ? { ...t, days: t.days.map((h) => Math.max(h, f)) } : t;
+};
 
 function estimateTrip({ days, nights, miles, date }) {
   const lines = [];
-  const fuel = fuelPerDay(miles);
+  const fuel = fuelForTrip(miles);
   days.forEach((asked, i) => {
     const hours = Math.max(asked, RATES.minHours);
     const van = vanTier(hours);
-    lines.push(fuel > 0
+    lines.push(fuel > 0 && i === 0
       ? { label: `Day ${i + 1} · Maybach-style Sprinter, out of town (${van.label}, ~${miles} mi each way)`, amount: van.amount + fuel }
-      : { label: `Day ${i + 1} · Maybach-style Sprinter (${van.label})`, amount: van.amount });
+      : { label: `Day ${i + 1} · Maybach-style Sprinter${fuel > 0 ? ', out of town' : ''} (${van.label})`, amount: van.amount });
     lines.push({ label: `Day ${i + 1} · Chauffeur (${hours} hrs × ${money(RATES.driverHourly)})`, amount: hours * RATES.driverHourly });
     const peak = peakReason(date, i);
     if (peak) lines.push({ label: `Day ${i + 1} · Peak rate, ${peak} (+${RATES.peakPct}% of day rate and chauffeur)`, amount: Math.round((van.amount + hours * RATES.driverHourly) * RATES.peakPct / 100) });
@@ -128,35 +142,37 @@ function estimateTrip({ days, nights, miles, date }) {
   lines.push({ label: `Chauffeur gratuity (${RATES.gratuityPct}%, removable)`, amount: Math.round(subtotal * RATES.gratuityPct / 100) });
   const total = lines.reduce((s, l) => s + l.amount, 0);
   // fuelTotal is internal only (lead email to DJ), never rendered for guests.
-  return { lines, total, fuelTotal: fuel * days.length };
+  return { lines, total, fuelTotal: fuel };
 }
 
 /* One-way road miles from downtown Nashville, rounded to the slider's 5-mile step.
    Tapping a city sets the distance; the estimate is still confirmed in the quote. */
+// Third value: true if the city is on Eastern time (1 hour ahead of Nashville).
 const CITY_MILES = [
-  ['Huntsville', 110],
-  ['Chattanooga', 135],
-  ['Louisville', 175],
-  ['Knoxville', 180],
-  ['Birmingham', 190],
-  ['Memphis', 210],
-  ['Atlanta', 250],
-  ['Cincinnati', 270],
-  ['St. Louis', 310],
+  ['Huntsville', 110, false],
+  ['Chattanooga', 135, true],
+  ['Louisville', 175, true],
+  ['Knoxville', 180, true],
+  ['Birmingham', 190, false],
+  ['Memphis', 210, false],
+  ['Atlanta', 250, true],
+  ['Cincinnati', 270, true],
+  ['St. Louis', 310, false],
 ];
+const LONG_DAY_MILES = 250; // one-day trips this far get the "add an overnight" prompt
 
 const EXAMPLE_TRIPS = [
   {
     title: 'Huntsville day trip',
     route: 'Nashville ↔ Huntsville, AL',
     detail: 'One 12-hour service day, out and back.',
-    trip: { days: [12], nights: 0, miles: 110 },
+    trip: { days: [12], nights: 0, miles: 110, city: 'Huntsville' },
   },
   {
     title: 'Huntsville overnight',
     route: 'Nashville → Huntsville → Nashville',
     detail: 'A 12-hour day out, an overnight stay, a 5-hour day home.',
-    trip: { days: [12, 5], nights: 1, miles: 110 },
+    trip: { days: [12, 5], nights: 1, miles: 110, city: 'Huntsville' },
   },
 ];
 
@@ -813,7 +829,7 @@ function Rates({ trip, setTrip, onRequest }) {
                     <input
                       id={`hours-${i}`}
                       type="range"
-                      min={RATES.minHours}
+                      min={minHoursFor(trip.miles, trip.days.length)}
                       max={RATES.maxHours}
                       value={h}
                       onChange={(e) => setHours(i, Number(e.target.value))}
@@ -821,6 +837,20 @@ function Rates({ trip, setTrip, onRequest }) {
                     />
                   </div>
                 ))}
+
+                {trip.miles > 0 && (
+                  <div className="text-xs text-champagne/70 font-light leading-relaxed -mt-2">
+                    {trip.days.length === 1
+                      ? <>Includes about {driveHours(trip.miles, 1)} hrs of driving there and back, so this trip starts at {minHoursFor(trip.miles, 1)} hrs.</>
+                      : <>Includes about {driveHours(trip.miles, trip.days.length)} hrs of driving each travel day, so each day starts at {minHoursFor(trip.miles, trip.days.length)} hrs.</>}
+                    {trip.days.length === 1 && trip.miles >= LONG_DAY_MILES && (
+                      <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-gold/30 bg-gold/5 px-3 py-2.5">
+                        <span className="text-champagne/85">{trip.city || 'This'} is a long day on the road. Most guests add an overnight.</span>
+                        <button type="button" onClick={() => setTrip({ ...trip, days: [RATES.minHours, RATES.minHours], nights: 1 })} className="text-gold nav-link whitespace-nowrap">Make it 2 days</button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {trip.days.length > 1 && (
                   <Stepper label="Overnight stays" value={trip.nights} min={0} max={trip.days.length - 1} onChange={(n) => setTrip({ ...trip, nights: n })} />
@@ -833,7 +863,7 @@ function Rates({ trip, setTrip, onRequest }) {
                       const on = label === 'Around Nashville' ? !trip.miles : !!trip.miles;
                       return (
                         <button key={label} type="button" role="radio" aria-checked={on}
-                          onClick={() => setTrip({ ...trip, miles: m })}
+                          onClick={() => setTrip({ ...trip, miles: m, city: null })}
                           className={`px-2 py-2.5 rounded-lg text-[13px] sm:text-sm whitespace-nowrap border transition-colors ${on ? 'border-gold text-gold bg-gold/10' : 'border-white/15 text-champagne/80 hover:border-white/35'}`}>
                           {label}
                         </button>
@@ -845,21 +875,25 @@ function Rates({ trip, setTrip, onRequest }) {
                       <div className="flex items-center justify-between">
                         <label htmlFor="miles" className="field-label !mb-0">How far from Nashville? (one way)</label>
                         <span className="text-sm text-white font-light">
-                          {trip.miles} mi{(() => { const c = CITY_MILES.find(([, m]) => m === trip.miles); return c ? <span className="text-champagne/70"> · {c[0]}</span> : null; })()}
+                          {trip.miles} mi{(() => {
+                            const c = CITY_MILES.find(([name]) => name === trip.city);
+                            return c ? <span className="text-champagne/70"> · {c[0]}{c[2] ? ' (Eastern time, 1 hr ahead)' : ''}</span> : null;
+                          })()}
                         </span>
                       </div>
-                      <input id="miles" type="range" min={RATES.outOfTownMinMiles} max={400} step={5} value={trip.miles} onChange={(e) => setTrip({ ...trip, miles: Number(e.target.value) })} className="mt-3" />
+                      <input id="miles" type="range" min={RATES.outOfTownMinMiles} max={400} step={5} value={trip.miles} onChange={(e) => setTrip({ ...trip, miles: Number(e.target.value), city: null })} className="mt-3" />
                       <div className="mt-2 flex justify-between text-[11px] text-champagne/60 tracking-wide">
                         <span>{RATES.outOfTownMinMiles} mi</span>
                         <span>400 mi</span>
                       </div>
-                      <div className="mt-4 flex flex-wrap gap-2" aria-label="Popular destinations">
+                      <div id="city-picks-label" className="mt-4 text-[11px] tracking-wide text-champagne/60">Or pick a city</div>
+                      <div className="mt-2 grid grid-cols-3 sm:flex sm:flex-wrap gap-2" role="group" aria-labelledby="city-picks-label">
                         {CITY_MILES.map(([city, m]) => {
-                          const on = trip.miles === m;
+                          const on = trip.city === city;
                           return (
-                            <button key={city} type="button" aria-pressed={on} onClick={() => setTrip({ ...trip, miles: m })}
-                              className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${on ? 'border-gold text-gold bg-gold/10' : 'border-white/15 text-champagne/80 hover:border-gold hover:text-gold'}`}>
-                              {city} <span className="text-champagne/60">{m}</span>
+                            <button key={city} type="button" aria-pressed={on} aria-label={`${city}, ${m} miles`} onClick={() => setTrip({ ...trip, miles: m, city })}
+                              className={`min-h-[44px] text-xs px-2 sm:px-3 rounded-full border transition-colors ${on ? 'border-gold text-gold bg-gold/10' : 'border-white/15 text-champagne/80 hover:border-gold hover:text-gold'}`}>
+                              {city}
                             </button>
                           );
                         })}
@@ -1041,7 +1075,7 @@ function describeTrip(trip) {
   const est = estimateTrip(trip);
   const days = trip.days.map((h, i) => `Day ${i + 1}: ${h} hrs`).join(', ');
   return {
-    summary: `${trip.date ? `From ${trip.date}: ` : ''}${days}${trip.nights ? `, ${trip.nights} overnight` : ''}, ${trip.miles ? `out of town, ~${trip.miles} mi one way` : 'around Nashville'}`,
+    summary: `${trip.date ? `From ${trip.date}: ` : ''}${days}${trip.nights ? `, ${trip.nights} overnight` : ''}, ${trip.miles ? `out of town${trip.city ? ` to ${trip.city}` : ''}, ~${trip.miles} mi one way` : 'around Nashville'}`,
     total: est.total,
     lines: est.lines,
     miles: trip.miles || 0,
@@ -1301,7 +1335,9 @@ function MobileBar() {
 
 /* ---------- App ---------- */
 export default function App() {
-  const [trip, setTrip] = useState({ days: [5], nights: 0, miles: 0, date: '' });
+  const [trip, setTripRaw] = useState({ days: [5], nights: 0, miles: 0, date: '', city: null });
+  // Every estimator change keeps each day at or above the driving-time floor.
+  const setTrip = React.useCallback((t) => setTripRaw(withHoursFloor(t)), []);
   const [occasion, setOccasion] = useState(OCCASIONS[0]);
   const [includeEstimate, setIncludeEstimate] = useState(true);
 
